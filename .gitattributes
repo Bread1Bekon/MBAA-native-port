@@ -1,0 +1,5 @@
+# The Switch build runs make and gcc in a Linux container, also on Windows: keep Unix line endings everywhere.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.zip binary

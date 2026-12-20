@@ -1,0 +1,16 @@
+sysroot/
+debs/
+build/
+tools/venv/
+tools/mingw/
+gamedir/
+game
+mbaa
+gen/
+*.o
+out/
+__pycache__/
+*.nro
+mbaa64
+mbaa_rc32
+sysroot64/

@@ -1,0 +1,38 @@
+# Nintendo Switch build (devkitA64 + libnx). The easy way is `python build.py` (see README), which generates gen/
+# and runs this inside the official container:
+#   docker run --rm -u $(id -u):$(id -g) -v "$PWD":/src -w /src devkitpro/devkita64 make -f Makefile.switch -j4
+include $(DEVKITPRO)/libnx/switch_rules
+
+ARCH    := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
+DEFS    := -D__SWITCH__ -DRECOMP -DRECOMP_EXEC
+INCS    := -I$(PORTLIBS)/include -I$(LIBNX)/include -Irecomp_rt -Igen
+CFLAGS  := -g -O2 -ffunction-sections $(ARCH) $(DEFS) $(INCS) -std=gnu11 -Wall -Wno-unused-function -Wno-unused-variable \
+           -fno-strict-aliasing -Werror=pointer-to-int-cast -Werror=int-to-pointer-cast
+GENFLAGS:= -O2 -ffp-contract=off $(ARCH) $(DEFS) -Irecomp_rt -Igen -w
+LDFLAGS := -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,build/nx/mbaa.map
+LIBS    := -L$(PORTLIBS)/lib -L$(LIBNX)/lib -lSDL2 -lEGL -lglad -lglapi -ldrm_nouveau -lnx -lstdc++ -lm
+
+RT_SRCS  := $(wildcard runtime/*.c) recomp_rt/rt.c recomp_rt/gheap.c recomp_rt/nx_compat.c
+RT_OBJS  := $(patsubst %.c,build/nx/%.o,$(notdir $(RT_SRCS)))
+GEN_OBJS := $(patsubst gen/%.c,build/nx/gen_%.o,$(wildcard gen/*.c))
+VPATH := runtime recomp_rt
+
+all: mbaa.nro
+mbaa.nro: build/nx/mbaa.elf
+	elf2nro $< $@ --nacp=build/nx/mbaa.nacp
+build/nx/mbaa.nacp:
+	nacptool --create "MBAACC (native port)" "local build" "0.1" $@
+build/nx/mbaa.elf: $(RT_OBJS) $(GEN_OBJS) build/nx/mbaa.nacp
+	$(CC) $(LDFLAGS) $(RT_OBJS) $(GEN_OBJS) $(LIBS) -o $@
+build/nx/gen_%.o: gen/%.c recomp_rt/cpu.h
+	@mkdir -p build/nx
+	$(CC) $(GENFLAGS) -c $< -o $@
+# Every runtime object depends on every header: they are few, and a stale object after a header change is worse
+# than a slower rebuild.
+HDRS := $(wildcard runtime/*.h) $(wildcard recomp_rt/*.h)
+build/nx/%.o: %.c $(HDRS)
+	@mkdir -p build/nx
+	$(CC) $(CFLAGS) -c $< -o $@
+objs: $(RT_OBJS)
+genobjs: $(GEN_OBJS)
+.PHONY: all objs genobjs
