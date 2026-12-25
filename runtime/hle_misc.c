@@ -47,12 +47,17 @@ HLE(ole32, CoInitializeEx, 2) { return 0; }
 HLE(ole32, CoUninitialize, 0) { return 0; }
 HLE(ole32, CoSetProxyBlanket, 8) { return 0; }
 HLE(ole32, CoTaskMemFree, 1) { if (a[0]) gfree(G(a[0])); return 0; }
-HLE(ole32, CoCreateInstance, 5) {
-    const u8 *c = G(a[0]);
-    LOG("CoCreateInstance(CLSID {%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x}) -> REGDB_E_CLASSNOTREG",
-        *(u32 *)c, *(u16 *)(c + 4), *(u16 *)(c + 6), c[8], c[9], c[10], c[11], c[12], c[13], c[14], c[15]);
-    if (a[4]) GU32(a[4]) = 0;
-    return 0x80040154;
+HLE(ole32, CoCreateInstance, 5) {   // (rclsid, pUnkOuter, dwClsContext, riid, ppv)
+    u32 dshow_create(u32 clsid, u32 iid, u32 out);   // hle_dshow.c: the filter graph and the sample grabber
+    if (!a[4]) return 0x80004003;
+    GU32(a[4]) = 0;
+    u32 hr = dshow_create(a[0], a[3], a[4]);
+    if (hr == 0x80040154) {
+        const u8 *c = G(a[0]);
+        LOG("CoCreateInstance(CLSID {%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x}) -> REGDB_E_CLASSNOTREG",
+            *(u32 *)c, *(u16 *)(c + 4), *(u16 *)(c + 6), c[8], c[9], c[10], c[11], c[12], c[13], c[14], c[15]);
+    }
+    return hr;
 }
 // BSTR: u32 byte length, then the UTF-16 text; the BSTR points at the text.
 HLE_ORD(oleaut32, 2, SysAllocString, 1) {

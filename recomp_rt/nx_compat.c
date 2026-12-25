@@ -165,6 +165,16 @@ void nx_audio_thread(void) {
             (int)prio, (int)core, (unsigned)mask, (int)prio2, r1, r2);
 }
 
+// The movie decoder needs most of a core while a movie plays, and during the versus movie the game's loader threads
+// are busy on cores 0 and 2. Above their priority (they do not time-slice), below the sound mixer, off the render core.
+void nx_movie_thread(void) {
+    s32 prio = -1;
+    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    Result r1 = prio > 42 ? svcSetThreadPriority(CUR_THREAD_HANDLE, 42) : 0;
+    Result r2 = svcSetThreadCoreMask(CUR_THREAD_HANDLE, 2, (1u << 0) | (1u << 2));
+    fprintf(stderr, "[hle] switch: movie thread had priority %d; now 42 on cores 0 and 2 (set priority: %x, set cores: %x)\n", (int)prio, r1, r2);
+}
+
 // ---- log ------------------------------------------------------------------------------------------------------
 // Started with `nxlink -s` from a PC: the log goes to that PC over the network. Otherwise: port_log.txt on the card.
 #include <arpa/inet.h>

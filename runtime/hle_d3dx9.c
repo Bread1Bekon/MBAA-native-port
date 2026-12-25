@@ -220,9 +220,8 @@ static u32 create_from_dds(u32 *a, img_info *ii) {
     if (fmt == D3DFMT_UNKNOWN || fmt == D3DX_DEFAULT || fmt == D3DX_FROM_FILE) fmt = ii->d3dfmt;
     if (levels == D3DX_FROM_FILE || levels == D3DX_DEFAULT || levels == 0) levels = ii->dds_levels;
     // a larger texture is only supported with D3DX_FILTER_NONE (image copied to the top-left corner, rest zero)
-    // and one level, block-aligned
-    int padded = (w != ii->w || h != ii->h) && w >= ii->w && h >= ii->h && (a[9] & 0xff) == 1 && levels == 1 &&
-                 !(ii->w & 3) && !(ii->h & 3);
+    // and one level
+    int padded = (w != ii->w || h != ii->h) && w >= ii->w && h >= ii->h && (a[9] & 0xff) == 1 && levels == 1;
     if ((!padded && (w != ii->w || h != ii->h)) || fmt != ii->d3dfmt || levels > ii->dds_levels || !gfx_format(fmt) || a[11])
         DIE("D3DXCreateTextureFromFileInMemoryEx: DDS %ux%u fmt=%x levels=%u -> %ux%u fmt=%x levels=%u key=%08x not implemented",
             ii->w, ii->h, ii->d3dfmt, ii->dds_levels, w, h, fmt, levels, a[11]);
@@ -240,6 +239,20 @@ static u32 create_from_dds(u32 *a, img_info *ii) {
             u32 rows = gfx_format(fmt)->compressed ? (fh + 3) / 4 : fh;
             memset(dst, 0, gfx_level_size(fmt, w, h));
             for (u32 r = 0; r < rows; r++) memcpy(dst + r * dp, (u8 *)G(a[1]) + off + r * sp, sp);
+            // A compressed image whose size is not a multiple of 4 (arcade mode has a 333x34 DXT4 one) ends in
+            // partial blocks; what the file holds past the image's edge is arbitrary. The texture must be transparent
+            // black there, so those blocks are decoded, cleared outside the image and encoded again. Whole blocks
+            // stay exactly as they are in the file.
+            if (gfx_format(fmt)->compressed && ((fw & 3) || (fh & 3))) {
+                u32 aw = (fw + 3) & ~3u, ah = (fh + 3) & ~3u, bb = gfx_format(fmt)->bpp;
+                u8 *tmp = malloc((size_t)aw * ah * 4);
+                gfx_dxt_decode(fmt, dst, dp, aw, ah, tmp, aw * 4);
+                for (u32 y = 0; y < ah; y++)
+                    for (u32 x = (y < fh ? fw : 0); x < aw; x++) memset(tmp + ((size_t)y * aw + x) * 4, 0, 4);
+                if (fw & 3) gfx_dxt_encode(fmt, tmp + (aw - 4) * 4, aw * 4, 4, ah, dst + (aw / 4 - 1) * bb, dp);
+                if (fh & 3) gfx_dxt_encode(fmt, tmp + (size_t)(ah - 4) * aw * 4, aw * 4, aw, 4, dst + (ah / 4 - 1) * dp, dp);
+                free(tmp);
+            }
         } else memcpy(dst, (u8 *)G(a[1]) + off, sz);
         off += sz;
         gfx_tex_changed(id, l);
@@ -371,6 +384,20 @@ HLE(d3dx9_36, D3DXLoadSurfaceFromSurface, 8) {   // (dst, dstpal, dstrect, src, 
         sr.left -= x0; sr.right -= x0; sr.top -= y0; sr.bottom -= y0;
     }
     u32 dpitch; u8 *dp = gfx_surf_mem(d, &dpitch);
+    if (!dp && is_rt(d) && dw == sw && dh == sh && !key && (sfmt == D3DFMT_A8R8G8B8 || sfmt == D3DFMT_X8R8G8B8) &&
+        (d->fmt == D3DFMT_X8R8G8B8 || (d->fmt == D3DFMT_A8R8G8B8 && sfmt == D3DFMT_A8R8G8B8))) {
+        // 32-bit pixels to a 32-bit render target of the same size: upload the source rows as they are. The game does
+        // this with every movie picture (1024x512); the per-pixel loop below took 38 ms a call on the console. An X8
+        // target is sampled with alpha 1 whatever is stored, so the source's fourth byte does not matter there.
+        gfx_units_invalidate();
+        glBindTexture(GL_TEXTURE_2D, gfx_tex_gl(d->tex));
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1); glPixelStorei(GL_UNPACK_ROW_LENGTH, (GLint)(spitch / 4));
+        glTexSubImage2D(GL_TEXTURE_2D, d->level, dr.left, dr.top, dw, dh, GL_BGRA, GL_UNSIGNED_BYTE, sp + sr.top * spitch + sr.left * 4);
+        glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        free(tmp);
+        return D3D_OK;
+    }
     u8 *dtmp = NULL, *cbuf = NULL, *cdst = NULL;
     u32 dfmt = d->fmt, cpitch = 0, caw = 0, cah = 0;
     if (dp && gfx_format(dfmt)->compressed) {

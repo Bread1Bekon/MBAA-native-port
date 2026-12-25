@@ -164,6 +164,7 @@ static void mix_one(dsbuf *b, float *acc, int frames, u64 t0, u64 dur) {
     const u8 *base = G(b->data->gmem);
     u32 n = buf_frames(b), rate = b->freq ? b->freq : b->wfx.nSamplesPerSec, ba = b->wfx.nBlockAlign;
     double step = (double)rate / OUT_RATE, pos = b->pos;
+    if (!n) { b->playing = 0; fire_stop(b); return; }   // shorter than one frame: nothing to play
     u32 start = (u32)pos, wraps = 0;
     int i = 0, stopped = 0;
     for (; i < frames; i++) {
@@ -240,6 +241,19 @@ u32 dsound_limit(float *acc, int frames) {
 // samples still hit the 16-bit limits after it.
 static struct { u32 calls, late, clipped, limited, voices_max; u64 gap_max, mix_max, lock_max, last, frames; float peak; } ms;
 int dsound_no_limiter;             // self-test of the mixer: exact samples, no delay
+// Sound that does not come from a DirectSound buffer (the movie player): fn adds `frames` stereo float frames at
+// OUT_RATE to acc. Called from the mixer with mix_mtx held, so removing a source waits for a mix in progress.
+typedef void (*dsound_source_fn)(void *user, float *acc, int frames);
+#define MAX_SOURCES 4
+static struct { dsound_source_fn fn; void *user; } sources[MAX_SOURCES];
+void dsound_source(dsound_source_fn fn, void *user, int add) {
+    pthread_mutex_lock(&mix_mtx);
+    for (int i = 0; i < MAX_SOURCES; i++) {
+        if (add && !sources[i].fn) { sources[i].fn = fn; sources[i].user = user; break; }
+        if (!add && sources[i].fn == fn && sources[i].user == user) { sources[i].fn = NULL; break; }
+    }
+    pthread_mutex_unlock(&mix_mtx);
+}
 // Mixes `frames` stereo frames of all playing buffers into out (S16 interleaved).
 void dsound_mix(i16 *out, int frames) {
     static float *acc; static int acc_n;
@@ -251,6 +265,7 @@ void dsound_mix(i16 *out, int frames) {
     u64 t1 = dsound_manual_mix ? 0 : now_ns();
     for (int i = 0; i < bufs_hi; i++)
         if (bufs[i].used && !bufs[i].primary && bufs[i].playing) { mix_one(&bufs[i], acc, frames, t0, dur); voices++; }
+    for (int i = 0; i < MAX_SOURCES; i++) if (sources[i].fn) { sources[i].fn(sources[i].user, acc, frames); voices++; }
     pthread_mutex_unlock(&mix_mtx);
     float peak = 0;
     for (int i = 0; i < frames * 2; i++) if (fabsf(acc[i]) > peak) peak = fabsf(acc[i]);
@@ -462,7 +477,11 @@ static u32 IDirectSoundBuffer8_Lock(u32 *a) {   // (dwOffset, dwBytes, ppv1, pdw
     }
     if (flags & DSBLOCK_FROMWRITECURSOR) { u32 p; pthread_mutex_lock(&mix_mtx); cursors(b, &p, &ofs); pthread_mutex_unlock(&mix_mtx); }
     if (flags & DSBLOCK_ENTIREBUFFER) len = size;
-    if (!a[3] || !a[4] || ofs >= size || len > size || len == 0) return DSERR_INVALIDPARAM;
+    if (!a[3] || !a[4] || ofs >= size || len > size || len == 0) {
+        static int nbad;
+        if (nbad++ < 8) LOG("dsound: Lock(buf %d, ofs=%u len=%u flags=%x) refused: buffer is %u bytes (%u Hz x%u, %u-bit)", (int)(b - bufs), ofs, a[2], flags, size, b->wfx.nSamplesPerSec, b->wfx.nChannels, b->wfx.wBitsPerSample);
+        return DSERR_INVALIDPARAM;
+    }
     u32 first = len < size - ofs ? len : size - ofs;
     GU32(a[3]) = b->data->gmem + ofs; GU32(a[4]) = first;
     if (a[5]) GU32(a[5]) = first < len ? b->data->gmem : 0;
@@ -486,7 +505,7 @@ static u32 IDirectSoundBuffer8_SetCurrentPosition(u32 *a) {
     if (b->primary) return DSERR_INVALIDCALL;
     if (a[1] >= b->data->size) return DSERR_INVALIDPARAM;
     pthread_mutex_lock(&mix_mtx);
-    b->pos = a[1] / b->wfx.nBlockAlign;
+    { u32 n = buf_frames(b); b->pos = n ? (a[1] / b->wfx.nBlockAlign) % n : 0; }   // a position in a trailing partial frame wraps
     b->chunk_start = (u32)b->pos * b->wfx.nBlockAlign; b->chunk_bytes = 0;
     pthread_mutex_unlock(&mix_mtx);
     return DS_OK;
@@ -601,7 +620,10 @@ static u32 IDirectSound8_CreateSoundBuffer(u32 *a) {   // (pcDSBufferDesc, ppDSB
         return DSERR_BADFORMAT;
     }
     if (d->dwBufferBytes < DSBSIZE_MIN || d->dwBufferBytes > DSBSIZE_MAX) return DSERR_INVALIDPARAM;
-    u32 size = d->dwBufferBytes / w->nBlockAlign * w->nBlockAlign;
+    // The size stays exactly as asked, even when it is not a whole number of frames: the game sizes its arcade-mode
+    // voice clips from a duration (469897 bytes of 16-bit mono), locks that full length and does not check the
+    // result. DirectSound accepts it; the odd last byte is simply never played (buf_frames rounds down).
+    u32 size = d->dwBufferBytes;
     static int nlog;
     if (nlog++ < 32) LOG("dsound: CreateSoundBuffer(flags=%x bytes=%u fmt=%u ch=%u rate=%u bits=%u)", d->dwFlags, size, w->wFormatTag, w->nChannels, w->nSamplesPerSec, w->wBitsPerSample);
     sdata *sd = malloc(sizeof *sd);

@@ -31,14 +31,29 @@ Valve.
 
 Goal: offline versus and training, possibly arcade. Netplay is possible in the future, but no promisses.
 
-Checked on a real Switch (Atmosphère, firmware 23.0.1), mostly by reading the port's own logs and
-screenshots over the network:
+Current build: 18. Checked on a real Switch (Atmosphère, firmware 23.0.1), mostly by reading the port's own
+logs and screenshots over the network. The build each item was last checked with is given in brackets; later
+builds were not replayed through it.
+
+- Boot, logos, opening movie, title screen, attract demo, main menu (build 18).
+- The three movies (opening, title background, versus background with its jingle) at full speed, no dropped
+  pictures (build 18). An empty file `nomovie.txt` next to `mbaacc.nro` switches them off.
+- Versus against the CPU at a steady 60 frames per second, including a match with two tag-team characters
+  (build 14).
+- Training mode with its pause menu (build 11).
+- Arcade mode: one complete playthrough by hand, first stage to the ending and credits (build 16).
+- Sound effects, voices and music (build 13).
 
 Known gaps:
 
+- EXIT GAME ends the port, but the console then shows its "the software was closed because an error occurred"
+  screen instead of returning to the homebrew menu.
 - Menu text that the game draws through GDI (for example the "Information" panel) is blank.
-- The intro movie does not play.
-- Arcade mode and Player vs Player with two controllers have not been tested on hardware.
+- During the opening movie about one frame in ten is late (23–25 ms instead of 16.7 ms). Nobody has compared
+  sound and picture timing of the movies by ear.
+- There is no netplay; the NETWORK MODE menu row has not been tried on the console.
+- Not tested on hardware: Player vs Player with two controllers, replays, most tag-team pairings, arcade mode
+  with more than one character.
 - No comparison of gameplay accuracy against the original has been done. The x87 floating-point emulation
   and the recompiler have no instruction-level test suite.
 - Once in about eight Linux runs the game wrote into a compressed texture it normally never touches. The
@@ -54,7 +69,7 @@ Known gaps:
 | `tools/recomp/analyze.py` | Finds the code in `MBAA.exe` (functions, jump tables) starting from the relocation table. |
 | `tools/recomp/emit.py` | Translates each x86 function to C (`gen/`, not committed). About 407,000 instructions in 7,400 functions. |
 | `recomp_rt/` | Runtime for the translated code: CPU state and instruction helpers (`cpu.h`), dispatch, callbacks and threads (`rt.c`), the 32-bit guest address space inside a 64-bit process (`gheap.c`), Switch glue (`nx_compat.c`). |
-| `runtime/` | The replacement for Windows: loader, kernel32/user32/gdi32, Direct3D 9 and D3DX on OpenGL, DirectSound on an SDL software mixer, DirectInput, a Steam API stub. |
+| `runtime/` | The replacement for Windows: loader, kernel32/user32/gdi32, Direct3D 9 and D3DX on OpenGL, DirectSound on an SDL software mixer, DirectInput, a Steam API stub, and DirectShow for the game's MPEG-1 movies (decoded with [pl_mpeg](https://github.com/phoboslab/pl_mpeg), `runtime/pl_mpeg.h`). |
 | `tools/` | Checks for the COM vtables, a profiler report, and scripts that drive a Switch remotely. |
 
 The game's shader effects are recognised by a hash of their source and replaced with hand-translated GLSL.
@@ -104,7 +119,8 @@ Things worth knowing:
   (`System/`, `ReplayVS/`, `RepDummy/`, `controls.txt`) are never overwritten.
 - The port is tied to one exact `MBAA.exe` (the current Steam build when it was written). The script
   checks this and stops if yours is different.
-- On Windows this script has not been run yet; it was written to be portable and tested on Linux only.
+- On Windows and macOS this script has not been run yet; it was written to be portable and tested on Linux
+  only. There, a fresh copy of the repository builds in about three minutes.
 
 ### Building without Docker
 
@@ -175,6 +191,7 @@ Useful environment variables:
 |----------|--------|
 | `MBAA_HIDDEN=1` | No visible window. |
 | `MBAA_AUDIO=none` | No sound device; the mixer still runs. |
+| `MBAA_NOMOVIE=1` | No movies: the opening is skipped, title and versus screens have no moving background. |
 | `MBAA_KEYS="1500:U,1700:S,..."` | Scripted key presses by frame number. |
 | `MBAA_EXIT_FRAME=N` | Quit after N frames. |
 | `MBAA_SHOT_FRAMES="a,b"`, `MBAA_DUMP_DIR=dir` | Save screenshots of those frames. |
@@ -233,5 +250,6 @@ screen before each press and stops on anything it does not recognise.
 
 ## Licence
 
-No licence has been chosen for the code in this repository. The game, its code, characters, art and sound
+No licence has been chosen for the code in this repository. `runtime/pl_mpeg.h` is a copy of pl_mpeg by Dominic
+Szablewski under the MIT licence (with one marked local change). The game, its code, characters, art and sound
 belong to their respective owners.

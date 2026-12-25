@@ -14,11 +14,11 @@ import os, re, sys
 
 INC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mingw/usr/share/mingw-w64/include")
 HEADERS = ["d3d9.h", "d3dx9core.h", "d3dx9effect.h", "d3dx9math.h", "d3dx9shader.h", "d3dx9tex.h",
-           "dsound.h", "dinput.h", "unknwn.h"]
+           "dsound.h", "dinput.h", "unknwn.h", "strmif.h", "control.h", "qedit.h"]
 DEFINES = {"D3DX_SDK_VERSION": 36, "DIRECTINPUT_VERSION": 0x0800, "DIRECT3D_VERSION": 0x0900,
            "DIRECTSOUND_VERSION": 0x0900, "__cplusplus": None, "CINTERFACE": None, "__WINESRC__": None}
 WIDE = {"double", "DOUBLE", "LONGLONG", "ULONGLONG", "LARGE_INTEGER", "ULARGE_INTEGER", "INT64", "UINT64",
-        "__int64", "DWORD64", "REFERENCE_TIME"}
+        "__int64", "DWORD64", "REFERENCE_TIME", "REFTIME"}
 
 
 def pp_eval(expr):
@@ -75,6 +75,13 @@ def load():
                 params = mm.group(4).strip() if mm.group(3) else ""
                 methods.append((mname, params))
             ifaces[name] = methods
+        # widl-generated headers (strmif.h, control.h, qedit.h): the C vtable structs
+        for m in re.finditer(r"typedef\s+struct\s+(\w+)Vtbl\s*\{\s*BEGIN_INTERFACE(.*?)END_INTERFACE", src, re.S):
+            methods = []
+            for mm in re.finditer(r"\(\s*(?:STDMETHODCALLTYPE|WINAPI)\s*\*\s*(\w+)\s*\)\s*\((.*?)\)\s*;", m.group(2), re.S):
+                methods.append((mm.group(1), ", ".join(split_params(mm.group(2))[1:])))   # without `This`
+            if not ifaces.get(m.group(1)):
+                ifaces[m.group(1)] = methods
     return ifaces, structs
 
 
