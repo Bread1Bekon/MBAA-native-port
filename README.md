@@ -60,8 +60,6 @@ Known gaps:
   port now survives it and logs one line; the cause is unknown.
 - C++ exceptions, SEH unwinding and `longjmp` in the game's code are not supported (not hit so far).
 
-`notes/STATUS.md` is the running engineering log with the details.
-
 ## How it works
 
 | Part | What it does |
@@ -141,7 +139,6 @@ Development was done on Debian 13 (x86-64) without root access, so the 32-bit an
 headers and libraries were unpacked from `.deb` files into `sysroot/` and `sysroot64/`. Those directories
 are not in the repository. If your system has the SDL2 and OpenGL development packages installed (plus
 their i386 versions for the 32-bit builds), adjust the `SR`/`SR64` paths at the top of `Makefile`.
-`build_env.sh` contains an absolute path from the original machine and needs editing before use.
 
 1. Point the port at your game:
 

@@ -2,9 +2,11 @@
 // SDL virtual joystick). Calls the HLE entry
 // points / COM vtables directly (no guest code), with a stub of the loader's guest API.
 //
-// Build + run (from the project root, after `make build/hle_dsound.o build/hle_d3dx9.o`):
-//   source build_env.sh && $CC32 -std=gnu11 -O1 -g -fno-pie -no-pie -msse2 -mfpmath=sse -Iruntime
-//       tools/test_av.c build/hle_dsound.o build/hle_d3dx9.o build/hle_dinput.o build/hle_xinput.o -o build/test_av $LIBS32 && ./build/test_av
+// Build + run (from the project root, after `make build/hle_dsound.o build/hle_d3dx9.o`), with the 32-bit
+// compiler and libraries from the top of the Makefile (CC, LIBS):
+//   $CC -std=gnu11 -O1 -g -fno-pie -no-pie -msse2 -mfpmath=sse -Iruntime
+//       tools/test_av.c build/hle_dsound.o build/hle_d3dx9.o build/hle_dinput.o build/hle_xinput.o -o build/test_av $LIBS && ./build/test_av
+// Does not link at the moment: hle_d3dx9.o now needs gfx functions that this file does not stub.
 #define _GNU_SOURCE
 #include "../runtime/com_util.h"
 #include "../runtime/d3d9_types.h"
