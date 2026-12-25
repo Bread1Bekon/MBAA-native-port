@@ -453,6 +453,7 @@ static void post(u32 tid, u32 hwnd, u32 msg, u32 wp, u32 lp) {
     pthread_mutex_unlock(&q_mtx);
 }
 static void post_wnd(u32 hwnd, u32 msg, u32 wp, u32 lp) { wnd *w = W(hwnd); if (w) post(w->owner_tid, hwnd, msg, wp, lp); }
+void plat_post_message(u32 hwnd, u32 msg, u32 wp, u32 lp) { post_wnd(hwnd, msg, wp, lp); }
 
 HLE(user32, PostQuitMessage, 1) { post(cur_tid(), 0, WM_QUIT, a[0], 0); return 0; }
 HLE(user32, PostThreadMessageA, 4) { post(a[0], 0, a[1], a[2], a[3]); return 1; }

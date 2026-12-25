@@ -285,3 +285,112 @@ stops without confirming anything.
   `.gitattributes` forces LF so a Windows checkout still builds in the Linux container.
 - `tools/nx_screen.py IP home|mainmenu`: HOME-screen check and "press A until the main menu shows".
 - Leftover: `build/cleantest/` (161 MB test copy, safe to delete).
+
+## 2026-12-21 — build 16: arcade mode
+
+User report: arcade mode crashed almost immediately. `port_log.txt` showed two `[RECOMP TRAP]`s (call to address 0
+on one thread, "bad jump table target" inside the CRT memcpy at 0x5380f0 on the render thread). Neither names the
+cause: on Switch guest address 0 is mapped, so a wild pointer keeps running until something else breaks.
+Reproduced on Linux (`mbaa64`: SIGSEGV; native `mbaa` under gdb: fault in memcpy called from 0x4665a0).
+
+1. **Sound buffer size rounded down.** 0x466460 loads a voice clip: buffer size = duration x rate computed in
+   floating point (469897 bytes of 16-bit mono, an odd number), `CreateSoundBuffer`, `Lock(0, size)`, two memcpys
+   - without checking Lock's result. `CreateSoundBuffer` rounded the size down to whole frames, so that Lock was
+   refused and the memcpy went to an uninitialised pointer. Sizes are now kept exactly as asked; the mixer plays
+   whole frames only, `SetCurrentPosition` wraps a position in the partial frame, and a refused Lock is logged.
+2. **DDS with partial blocks.** Arcade loads a 333x34 DXT4 image into a 512x64 texture (D3DX_FILTER_NONE). The
+   padded-copy path insisted on sizes that are multiples of 4 and aborted otherwise. Now any size: blocks are copied
+   as stored; the partial edge blocks are decoded, cleared outside the image and re-encoded.
+
+Checked: arcade on Linux (`mbaa64` 9900 frames: story text, stage map, stage 1 fight, loss, win quote; native
+`mbaa` 5200 frames) and on the console (story, map, stage 1 over two rounds at 16.67 ms frames, game over back to
+the logos, quit). Versus regression route on `mbaa64` exits 0. Not played past stage 1; later stages, the boss
+stages, continue screen and ending are untested.
+Arcade route on Linux: `MBAA_KEYS="1500:U,1800:U,2000:U,2200:U,..."` (U every 200 frames skips the story).
+New tools: `tools/nx_dbi.py IP start|stop` (DBI MTP responder with selection checks), `tools/nx_screen.py`.
+Worth doing: on Switch `cpu_trap` ends with `_exit` from whatever thread hit it, which lets other threads run on
+(the second trap in the log); and a guard page at guest address 0 would turn wild pointers into clean crash reports.
+
+## 2026-12-23 — arcade ending: credits over the ending scene are the game's own design
+
+Question from a console playthrough: the ending picture and dialogue play over the staff roll — is that original?
+Yes. The ending is an ordinary story script run by the interpreter at 0x515990 (mode 9, same as the arcade intro
+story). Sion's ending script, read from memory on Linux, starts: BGM, fade, `XH` (background picture), `XW` (text
+window), `XR 56.0` (commented "スタッフロール実行", run the staff roll), and only then the dialogue lines. `XR` sets
+0x7cdc1c and loads `grp\ending\staffroll.txt` (0x501240); from then on the interpreter updates and draws the roll
+every frame (0x502070, 0x501cf0) next to the script's own picture and text. No wait on sound, timers or video is
+involved, so the port cannot change the order. Not compared against the original running on Windows.
+
+First full arcade run on Linux (native `mbaa`, Sion, 10 matches, ending, credits to the end, GAME OVER, logos:
+37377 frames, no fatal line). Driven from outside through /proc/PID/mem: keys by rewriting the `kscript` table,
+opponent health set to 0 and player 1 kept at 11400 while jabbing (a character at 0 health only goes down when
+hit). Addresses in this exe: health P1 0x5bc42c, P2 0x5bcf28 (player struct 0xAFC, red health at +4); mode values
+3 logos, 2 title, 0x19 main menu, 0x14 character select, 9 story script, 0xa stage map, 8 loading, 1 match,
+5 win screen, 0xb game over. The recompiled builds and the console have not been run past stage 1 this way.
+
+## 2026-12-25 — build 17: movies (opening, title background, versus background)
+
+Report: the screen before a match shows the characters but no background and has no music; and the opening
+movie should play. Same cause: the game plays three MPEG-1 files through DirectShow and `CoCreateInstance` said
+"class not registered". `Movie/MBAA_OP.mpeg` (opening, 65 s, MP2 sound), `dat/dat_m_ttl.d` (title background, bare
+video stream, 14 s), `dat/dat_m_vs.d` (versus background with its jingle, 10 s). All 640x480 at 30 pictures/s
+(ffprobe's "60/1" is misleading; the sequence headers say 30 and 29.97).
+
+How the game uses DirectShow (CDxDShowMovie, open at 0x469f80, probe at 0x469a40, grab at 0x46a320):
+FilterGraph + SampleGrabber; `SetMediaType(RGB24)`, then RGB32 because `GetConnectedMediaType` fails before
+connection; `AddFilter`; `RenderFile`; `GetConnectedMediaType` for the size; `SetBufferSamples`; IMediaControl,
+IMediaSeeking, IMediaEventEx (`SetNotifyWindow(hwnd, WM_USER+2)` for the opening), IBasicVideo, IBasicAudio.
+Every frame: `GetCurrentBuffer` twice (size, then data; rows bottom-up). IVideoWindow is refused on purpose.
+The probe graph for the opening movie is never released by the game (one idle player stays open).
+
+New: `runtime/hle_dshow.c` (those interfaces, vtables checked by `tools/com_vtables.py`, which now also reads the
+widl-style headers), `runtime/movie.c` (player: one decode thread per open movie against a wall clock, current
+picture kept as BGRX, sound through a FIFO into the DirectSound mixer via `dsound_source`), `runtime/pl_mpeg.h`
+(decoder, MIT, one local change: B pictures can be dropped undecoded when the decoder is late).
+Seeking: the title screen seeks to 13.5 s when its animation is skipped, so the bare video stream gets an index of
+its groups of pictures at open. Colour conversion is our own (NEON on the Switch, identical arithmetic in C):
+pl_mpeg's took as long as decoding. `tools/test_yuv.c` checks it; the NEON path was run under qemu-aarch64 in a
+Debian container (0 differences from the C path, at most 3 levels from pl_mpeg's conversion).
+
+Boot flow now: logos, opening movie (any button skips it), title with its animation, then the attract demo.
+Scripted routes shift: versus is now `MBAA_KEYS="1200:U,1500:U,1700:S,1800:U,2000:U,2300:U,2500:U,2700:Keypad 7,
+2800:Keypad 7,2900:Keypad 7,3100:U,3300:U,3500:U"` (the first U skips the opening).
+
+Checked on Linux: untouched boot for 9000 frames on native `mbaa` (opening 1950 of 1950 pictures, title 419,
+demo versus screen 283, none dropped, sound never ran dry); versus route on `mbaa64` to frame 5101, exit 0, movie
+pictures in the screenshots, sound present during the versus screen in a recording; both off switches
+(`MBAA_NOMOVIE=1`, `nomovie.txt` in the game folder) boot as before. `mbaa_rc32` builds. Switch build 17 builds
+and contains the NEON code; it has NOT been run on the console (unplugged).
+Cost on this PC (Ryzen 5300U): opening 2.5 ms decode + 1 ms conversion per picture, versus movie 1.3 + 1 ms. A
+Switch core is roughly 8 times slower, so the opening is expected to need about two thirds of a core; the decode
+thread runs at priority 42 on cores 0 and 2. Each movie logs its statistics when it closes ("movie: closed
+after ... shown, ... dropped; decoding took ...") - that line is the thing to read after the first console run.
+`tools/test_av.c` no longer links (hle_d3dx9.c needs gfx functions it does not stub); not fixed here.
+
+## 2026-12-25 (later) — build 18: movies on the console
+
+Build 17 on the console: decoding was fine (opening: 1949 of 1950 pictures, 9.5 ms per picture including colour
+conversion, sound never dry) but every frame took 50 ms while a movie was on screen. The profiler named it:
+`D3DXLoadSurfaceFromSurface` 37.7 ms a call. The game copies each movie picture from a 1024x512 X8R8G8B8 texture to
+a 1024x512 render target (from 0x519c03); source format 22 and the temporary target format 21 differ, so the copy
+fell through to the per-pixel float loop. Fix in `runtime/hle_d3dx9.c`: 32-bit source to a 32-bit render target
+of the same size is uploaded straight from the source rows (X8 targets sample alpha as 1 anyway).
+
+Build 18 on the console, attract loop left alone: opening 1950 pictures shown, 0 dropped (9.7 ms per picture);
+title 419, 0 dropped; versus 283, 0 dropped; sound never ran dry. Frame interval during the opening 17.6-18.8 ms
+on average (the upload costs 5-7 ms on frames that fetch a picture, about one frame in ten reaches 23-25 ms),
+16.67 ms on the title and versus screens. No fatal or trap lines. The "sound ran dry 166 times" of build 17's versus
+movie was the counter running on after the sound track had ended; it no longer counts that.
+
+Remote control notes from this session:
+- After the console has slept, sys-botbase's virtual controller takes no input (screenshots and touch still work).
+  `detachController` first fixes it. `tools/nx_hbmenu.py` (called by nx_hbmenu.sh) now does that and proves that
+  presses arrive (selection one tile right and back) before the R + A that starts the game tile.
+- The quick-settings panel (HOME held) ignores the virtual controller; `touch 600 85` (outside the panel) closes
+  it. `nx_screen.py home` does not notice the panel.
+- The boot now passes through the opening movie: `nx_screen.py mainmenu` can run out of its five presses if it
+  starts during the demo; press A once more or run it again.
+
+Ending gallery idea (asked, not started): `0x4da7f0` starts a character's ending by itself - builds
+`.\story\battle\{eng|jpn}\<name>_ending.txt` from the character id in 0x7b4378[slot * 0xb], loads it, sets the next
+mode to 9 (0x5ca9b4). The main menu labels are plain strings ("NETWORK MODE" is unused on the console).
